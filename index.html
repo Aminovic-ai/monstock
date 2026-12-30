@@ -1762,7 +1762,7 @@ function saveAndPrintInvoice(mode = 'a4') {
   const client = document.getElementById('invClient').value.trim() || '-';
   const phone = document.getElementById('invPhone').value.trim();
   const sums = renderInvoiceSummary();
-  if (!Number.isFinite(sums.total) || sums.total < 0) {
+  if (!Number.isFinite(sums.total) || sums.total < 0 || !Number.isFinite(sums.discount) || sums.discount < 0 || !Number.isFinite(sums.taxRate) || sums.taxRate < 0) {
     return showToast(lang === 'ar' ? 'الخصم أكبر من المبلغ المستحق' : 'La remise dépasse le montant dû', 'error');
   }
   for (const item of currentInvoiceItems) {
