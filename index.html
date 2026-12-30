@@ -1383,13 +1383,19 @@ function renderLowStockBanner() {
     <div style="color:#92400e;font-size:18px;">›</div>
   </div>`;
 }
+function getInvoiceItemCost(item) {
+  if (item && item.cost !== undefined && item.cost !== null && Number.isFinite(Number(item.cost))) {
+    return Number(item.cost);
+  }
+  const product = products.find(x => x.id === item?.productId);
+  return Number(product?.cost || 0);
+}
 function renderTodayStats() {
   const today = new Date().toISOString().split('T')[0];
   const todayInvs = invoices.filter(i => (i.dateOnly || new Date(i.id).toISOString().split('T')[0]) === today);
   const totalToday = todayInvs.reduce((s, i) => s + Number(i.total || 0), 0);
   const profitToday = todayInvs.reduce((s, i) => s + (i.items||[]).reduce((sum, it) => {
-    const p = products.find(x => x.id === it.productId);
-    const cost = p ? Number(p.cost || 0) : 0;
+    const cost = getInvoiceItemCost(it);
     return sum + ((Number(it.price) - cost) * Number(it.qty));
   }, 0), 0);
   const avg = todayInvs.length > 0 ? totalToday / todayInvs.length : 0;
@@ -1716,10 +1722,13 @@ function renderInvoiceItems() {
 }
 function updateInvoiceItemQty(index, value) {
   const item = currentInvoiceItems[index];
+  if (!item) return;
   const p = products.find(x => x.id === item.productId);
-  let q = Number(value) || 1;
-  if (q <= 0) q = 1;
-  if (p && q > p.quantity) q = p.quantity;
+  if (!p) return showToast(lang === 'ar' ? 'المنتج غير موجود' : 'Produit introuvable', 'error');
+  const q = Math.max(1, Math.floor(Number(value) || 1));
+  if (q > Number(p.quantity || 0)) {
+    return showToast(lang === 'ar' ? 'الكمية تتجاوز المخزون المتاح' : 'Quantité supérieure au stock disponible', 'error');
+  }
   item.qty = q;
   renderInvoiceItems(); renderInvoiceSummary(); updateHeroTotal();
 }
@@ -1753,9 +1762,16 @@ function saveAndPrintInvoice(mode = 'a4') {
   const client = document.getElementById('invClient').value.trim() || '-';
   const phone = document.getElementById('invPhone').value.trim();
   const sums = renderInvoiceSummary();
+  if (!Number.isFinite(sums.total) || sums.total < 0 || !Number.isFinite(sums.discount) || sums.discount < 0 || !Number.isFinite(sums.taxRate) || sums.taxRate < 0) {
+    return showToast(lang === 'ar' ? 'الخصم أكبر من المبلغ المستحق' : 'La remise dépasse le montant dû', 'error');
+  }
   for (const item of currentInvoiceItems) {
     const p = products.find(x => x.id === item.productId);
-    if (p && item.qty > p.quantity) return showToast('❌ ' + p.name, 'error');
+    if (!p) return showToast(lang === 'ar' ? 'أحد المنتجات لم يعد موجوداً' : 'Un produit est introuvable', 'error');
+    if (!Number.isFinite(Number(item.qty)) || Number(item.qty) <= 0 || !Number.isInteger(Number(item.qty))) {
+      return showToast(lang === 'ar' ? 'تحقق من كمية المنتجات' : 'Vérifiez les quantités', 'error');
+    }
+    if (item.qty > p.quantity) return showToast('❌ ' + p.name, 'error');
   }
   const invoice = {
     id: Date.now(),
@@ -1763,7 +1779,10 @@ function saveAndPrintInvoice(mode = 'a4') {
     date: new Date().toLocaleString(),
     dateOnly: new Date().toISOString().split('T')[0],
     client, phone,
-    items: currentInvoiceItems.map(i => ({ ...i })),
+    items: currentInvoiceItems.map(i => {
+      const product = products.find(x => x.id === i.productId);
+      return { ...i, cost: Number(i.cost ?? product?.cost ?? 0) };
+    }),
     subtotal: sums.subtotal, taxRate: sums.taxRate, taxAmount: sums.taxAmount,
     discount: sums.discount, total: sums.total, lang: lang,
     seller: isSeller ? 'seller' : 'owner'
@@ -1871,10 +1890,30 @@ function reprintInvoice(id, mode = 'a4') {
   else printInvoice(inv);
 }
 function deleteInvoice(id) {
-  if (!confirm('?')) return;
+  if (isSeller) return showToast(lang === 'ar' ? 'لا تملك صلاحية إلغاء الفواتير' : "Vous n'avez pas le droit d'annuler les factures", 'error');
+  const invoice = invoices.find(x => x.id === id);
+  if (!invoice) return;
+  const message = lang === 'ar'
+    ? 'هل تريد إلغاء هذه الفاتورة؟ ستُعاد الكميات المتوفرة إلى المخزون.'
+    : 'Annuler cette facture ? Les quantités disponibles seront remises en stock.';
+  if (!confirm(message)) return;
+  for (const item of (invoice.items || [])) {
+    const product = products.find(x => x.id === item.productId);
+    const qty = Number(item.qty || 0);
+    if (product && Number.isFinite(qty) && qty > 0) {
+      product.quantity = Number(product.quantity || 0) + qty;
+      movements.push({
+        date: new Date().toLocaleString(),
+        productName: product.name,
+        type: 'in',
+        quantity: qty,
+        note: (lang === 'ar' ? 'إلغاء الفاتورة ' : 'Annulation facture ') + invoice.number
+      });
+    }
+  }
   invoices = invoices.filter(x => x.id !== id);
-  save(); renderInvoices(); renderStats(); renderTodayStats();
-  showToast('🗑️', 'success');
+  save(); refreshAll(); renderInvoices(); renderStats(); renderTodayStats();
+  showToast(lang === 'ar' ? 'تم إلغاء الفاتورة وإرجاع المخزون' : 'Facture annulée et stock restitué', 'success');
 }
 
 /* ==================== REPORTS ==================== */
@@ -1916,11 +1955,10 @@ function generateReport() {
   const totalSales = periodInvoices.reduce((s, i) => s + Number(i.total || 0), 0);
   const totalExp = periodExpenses.reduce((s, e) => s + Number(e.amount || 0), 0);
   const totalCost = periodInvoices.reduce((s, inv) => s + (inv.items || []).reduce((sum, item) => {
-    const p = products.find(x => x.id === item.productId);
-    return sum + ((p ? Number(p.cost || 0) : 0) * Number(item.qty));
+    return sum + (getInvoiceItemCost(item) * Number(item.qty || 0));
   }, 0), 0);
   const grossProfit = totalSales - totalCost;
-  const netProfit = totalSales - totalExp;
+  const netProfit = grossProfit - totalExp;
   const margin = totalSales > 0 ? (netProfit / totalSales * 100) : 0;
   const avg = periodInvoices.length > 0 ? totalSales / periodInvoices.length : 0;
 
@@ -1935,8 +1973,7 @@ function generateReport() {
     if (dailyData[key]) {
       dailyData[key].sales += Number(inv.total || 0);
       const cost = (inv.items||[]).reduce((sum, item) => {
-        const p = products.find(x => x.id === item.productId);
-        return sum + ((p ? Number(p.cost || 0) : 0) * Number(item.qty));
+        return sum + (getInvoiceItemCost(item) * Number(item.qty || 0));
       }, 0);
       dailyData[key].profit += (Number(inv.total || 0) - cost);
     }
@@ -1962,11 +1999,10 @@ function generateReport() {
   periodInvoices.forEach(inv => {
     (inv.items || []).forEach(item => {
       if (!productSales[item.productId]) productSales[item.productId] = { name: item.name, qty: 0, total: 0, profit: 0 };
-      const p = products.find(x => x.id === item.productId);
-      const cost = p ? Number(p.cost || 0) : 0;
-      productSales[item.productId].qty += item.qty;
-      productSales[item.productId].total += item.price * item.qty;
-      productSales[item.productId].profit += (item.price - cost) * item.qty;
+      const cost = getInvoiceItemCost(item);
+      productSales[item.productId].qty += Number(item.qty || 0);
+      productSales[item.productId].total += Number(item.price || 0) * Number(item.qty || 0);
+      productSales[item.productId].profit += (Number(item.price || 0) - cost) * Number(item.qty || 0);
     });
   });
   const top = Object.values(productSales).sort((a, b) => b.total - a.total).slice(0, 5);
